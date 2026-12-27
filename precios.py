@@ -4,7 +4,7 @@ tid: su producto en TCGplayer (en las japonesas es la propia clave). TCGplayer n
 ct-{ja,en,es,zh}.json: CardTrader, [precio, ficha]: el anuncio más barato en Near Mint, en el idioma de la carta y de un vendedor
 de la UE. Necesita la clave de su API en CARDTRADER_TOKEN; sin ella no se tocan esos archivos.
 Un número negativo significa que no hay ventas recientes y es el precio más bajo de quien la vende."""
-import concurrent.futures, datetime, json, os, pathlib, sys, time, urllib.error, urllib.request
+import concurrent.futures, datetime, json, math, os, pathlib, statistics, sys, time, urllib.error, urllib.request
 HERE = pathlib.Path(__file__).resolve().parent
 OUT = HERE / 'salida'
 
@@ -17,17 +17,45 @@ def get(url):
             if n == 3: raise
             time.sleep(2 + 4 * n)
 
-def cents(g):
+def averages(g, k=''):
+    a = [g[n + k] for n in ('avg1', 'avg7', 'avg30') if g.get(n + k)]
+    # Una venta suelta a menos de la mitad de lo normal suele ser una carta estropeada: no cuenta.
+    return [v for v in a if v >= statistics.median(a) / 2]
+
+def excess(ids):
+    """Cuánto se pasa la tendencia, según lo que vale la carta: [(log del precio, parte que sobra)]."""
+    points = []
+    for low, high in (0, 1), (1, 5), (5, 20), (20, 50), (50, 100), (100, 300), (300, 1e9):
+        cards = [(g['trend'], statistics.median(g[n] for n in ('avg1', 'avg7', 'avg30'))) for g in map(GUIDE.get, set(ids.values()))
+                 if g and low <= (g.get('trend') or -1) < high and g['trend'] > 0 and all(g.get(n) for n in ('avg1', 'avg7', 'avg30'))]
+        if len(cards) >= 40:
+            points.append((math.log(statistics.median(t for t, _ in cards)), min(.4, max(0, 1 - statistics.median(m / t for t, m in cards)))))
+    return points
+
+def discount(points, trend):
+    x = math.log(trend)
+    if not points or x <= points[0][0]: return points[0][1] if points else 0
+    for (x0, y0), (x1, y1) in zip(points, points[1:]):
+        if x <= x1: return y0 + (y1 - y0) * (x - x0) / (x1 - x0)
+    return points[-1][1]
+
+def cents(g, points=()):
     for k in ('', '-holo'):
         trend, avg = g.get('trend' + k), g.get('avg30' + k) or g.get('avg7' + k) or g.get('avg' + k)
         # En cartas que casi no se venden, la tendencia de Cardmarket a veces cae a céntimos sin sentido.
         value = avg if avg and (not trend or trend < avg / 5) else trend
-        if value: return round(value * 100)
+        if value:
+            # Lo más barato entre la tendencia, ya sin lo que se suele pasar, y las medias de 1, 7 y 30 días;
+            # pero no menos que el anuncio más barato que hay, porque a ese precio nadie la vende.
+            best = min([value * (1 - discount(points, value))] + averages(g, k))
+            return round(max(best, min(g.get('low' + k) or 0, value)) * 100) or 1
     low = g.get('low') or g.get('low-holo')
     return -round(low * 100) if low else 0
 
 def cardmarket(ids):
-    p = {card: cents(GUIDE[i]) for card, i in ids.items() if i in GUIDE}
+    points = excess(ids)
+    print('   la tendencia se pasa', [(round(math.exp(x), 2), f'{y:.1%}') for x, y in points], flush=True)
+    p = {card: cents(GUIDE[i], points) for card, i in ids.items() if i in GUIDE}
     return {k: v for k, v in p.items() if v}
 
 def tcgplayer(category):
