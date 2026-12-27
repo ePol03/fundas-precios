@@ -1,0 +1,30 @@
+name: Precios
+on:
+  schedule: [{ cron: '23 4 * * *' }]
+  workflow_dispatch:
+  push: { branches: [main] }
+permissions: { contents: write, actions: write }
+concurrency: precios
+jobs:
+  precios:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      # Se parte de lo publicado ayer: si hoy falla una fuente, se conservan sus últimos precios.
+      - run: |
+          mkdir -p salida
+          for f in ja en zh ct-ja ct-en ct-es ct-zh; do curl -sf "https://raw.githubusercontent.com/$GITHUB_REPOSITORY/datos/$f.json" -o salida/$f.json || rm -f salida/$f.json; done
+      - id: crear
+        run: python precios.py
+        continue-on-error: true
+        env: { CARDTRADER_TOKEN: '${{ secrets.CARDTRADER_TOKEN }}' }
+      - run: |
+          cd salida && ls -l && git init -q -b datos && git add -A
+          git -c user.name=precios -c user.email=precios@users.noreply.github.com commit -qm "Precios $(date -u +%F)"
+          git push -qf "https://x-access-token:${{ github.token }}@github.com/$GITHUB_REPOSITORY.git" datos
+      # GitHub apaga las tareas diarias tras 60 días sin cambios en el repositorio; esto lo evita.
+      - run: gh workflow enable precios.yml
+        env: { GH_TOKEN: '${{ github.token }}', GH_REPO: '${{ github.repository }}' }
+      - if: steps.crear.outcome == 'failure'
+        run: exit 1
