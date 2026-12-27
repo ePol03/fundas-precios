@@ -3,6 +3,8 @@ cm: Cardmarket (guía pública). id: su producto en Cardmarket. tcg: TCGplayer, 
 tid: su producto en TCGplayer (en las japonesas es la propia clave). TCGplayer no tiene cartas chinas.
 ct-{ja,en,es,zh}.json: CardTrader, [precio, ficha]: el anuncio más barato en Near Mint, en el idioma de la carta y de un vendedor
 de la UE. Necesita la clave de su API en CARDTRADER_TOKEN; sin ella no se tocan esos archivos.
+h/{ja,en,zh}-{0..15}.json: historial de Cardmarket, un valor por día de «days»; vacío: igual que el anterior; 0: sin precio.
+ant (en los archivos de cada idioma): lo que valían el día anterior del historial las cartas que han cambiado.
 Un número negativo significa que no hay ventas recientes y es el precio más bajo de quien la vende."""
 import concurrent.futures, datetime, json, math, os, pathlib, statistics, sys, time, urllib.error, urllib.request
 HERE = pathlib.Path(__file__).resolve().parent
@@ -19,8 +21,8 @@ def get(url):
 
 def averages(g, k=''):
     a = [g[n + k] for n in ('avg1', 'avg7', 'avg30') if g.get(n + k)]
-    # Una venta suelta a menos de la mitad de lo normal suele ser una carta estropeada: no cuenta.
-    return [v for v in a if v >= statistics.median(a) / 2]
+    # Una venta suelta a menos de la quinta parte de lo normal es un error, no un precio.
+    return [v for v in a if v >= statistics.median(a) / 5]
 
 def excess(ids):
     """Cuánto se pasa la tendencia, según lo que vale la carta: [(log del precio, parte que sobra)]."""
@@ -45,10 +47,8 @@ def cents(g, points=()):
         # En cartas que casi no se venden, la tendencia de Cardmarket a veces cae a céntimos sin sentido.
         value = avg if avg and (not trend or trend < avg / 5) else trend
         if value:
-            # Lo más barato entre la tendencia, ya sin lo que se suele pasar, y las medias de 1, 7 y 30 días;
-            # pero no menos que el anuncio más barato que hay, porque a ese precio nadie la vende.
-            best = min([value * (1 - discount(points, value))] + averages(g, k))
-            return round(max(best, min(g.get('low' + k) or 0, value)) * 100) or 1
+            # Lo más barato entre la tendencia, ya sin lo que se suele pasar, y las medias de 1, 7 y 30 días.
+            return round(min([value * (1 - discount(points, value))] + averages(g, k)) * 100) or 1
     low = g.get('low') or g.get('low-holo')
     return -round(low * 100) if low else 0
 
@@ -125,19 +125,59 @@ def cardtrader(links, known):
         write(f'ct-{l}', {}, p=p)
         print('   con precio', sum(v > 0 for v, _ in p.values()), flush=True)
 
+PARTS = 16
+part = lambda card: sum(map(ord, card)) % PARTS  # app.js hace la misma cuenta
+
+def keep(days):
+    """Días que se guardan: todos los de 40 días; hasta 200, el último de cada semana y de cada mes; después, el último de cada mes."""
+    last = datetime.date.fromisoformat(days[-1])
+    week, month = {}, {}
+    for d in days: week[datetime.date.fromisoformat(d).isocalendar()[:2]] = d; month[d[:7]] = d
+    age = lambda d: (last - datetime.date.fromisoformat(d)).days
+    return [d for d in days if age(d) < 40 or d in month.values() or age(d) < 200 and d in week.values()]
+
+def unpack(s):
+    out = []
+    for v in s.split(','): out.append(int(v) if v else out[-1])
+    return out
+
+def pack(values):
+    return ','.join('' if i and v == values[i - 1] else str(v) for i, v in enumerate(values))
+
+def history(l, cm, least, today=None):
+    """Añade el día de hoy (o lo sustituye, si ya estaba) y devuelve los precios del día anterior de las cartas que cambian."""
+    if len(cm) < least: raise SystemExit(f'{l}: solo {len(cm)} precios, no se guardan en el historial')
+    today, before, date = today or datetime.datetime.now(datetime.timezone.utc).strftime('%Y-%m-%d'), {}, None
+    (OUT / 'h').mkdir(parents=True, exist_ok=True)
+    for n in range(PARTS):
+        f = OUT / 'h' / f'{l}-{n}.json'
+        old = json.loads(f.read_text('utf-8')) if f.exists() else {'days': [], 'p': {}}
+        days = [d for d in old['days'] if d < today]
+        if days: date = max(date or '', days[-1])
+        new, kept = days + [today], set(keep(days + [today]))
+        p = {}
+        for card in old['p'].keys() | {c for c in cm if part(c) == n}:
+            v = (unpack(old['p'][card]) if card in old['p'] else [0] * len(days))[:len(days)] + [abs(cm.get(card, 0))]
+            if days and v[-2] and v[-1] and v[-2] != v[-1]: before[card] = v[-2]
+            v = [x for x, d in zip(v, new) if d in kept]
+            if any(v): p[card] = pack(v)
+        f.write_text(json.dumps({'days': [d for d in new if d in kept], 'p': dict(sorted(p.items()))}, separators=(',', ':')), 'utf-8')
+    return {'dia': date, 'p': before}
+
 def main():
     global GUIDE, RATE
     links = json.loads((HERE / 'enlaces.json').read_text('utf-8'))
     GUIDE = {g['idProduct']: g for g in get('https://downloads.s3.cardmarket.com/productCatalog/priceGuide/price_guide_6.json')['priceGuides']}
     cm = {l: cardmarket(links[l]) for l in ('en', 'ja', 'zh')}
     failed, tcg = False, {}
-    write('zh', {'cm': 6000}, cm=cm['zh'], id=links['zh'])
+    ant = {l: history(l, cm[l], n) for l, n in (('en', 15000), ('ja', 15000), ('zh', 6000))}
+    write('zh', {'cm': 6000}, cm=cm['zh'], id=links['zh'], ant=ant['zh'])
     try:
         RATE = get('https://api.frankfurter.dev/v1/latest?base=EUR&symbols=USD')['rates']['USD']  # cambio del Banco Central Europeo
         prices, tcg['ja'] = many(tcgplayer, (3, 85))
         tcg['en'] = {k: prices[i] for k, i in links['tcg'].items() if i in prices}
-        write('en', {'cm': 15000, 'tcg': 12000}, cm=cm['en'], id=links['en'], tcg=tcg['en'], tid=links['tcg'])
-        write('ja', {'cm': 15000, 'tcg': 15000}, cm=cm['ja'], id=links['ja'], tcg=tcg['ja'])
+        write('en', {'cm': 15000, 'tcg': 12000}, cm=cm['en'], id=links['en'], ant=ant['en'], tcg=tcg['en'], tid=links['tcg'])
+        write('ja', {'cm': 15000, 'tcg': 15000}, cm=cm['ja'], id=links['ja'], ant=ant['ja'], tcg=tcg['ja'])
     except (Exception, SystemExit) as e: failed = True; print('ERROR TCGplayer', repr(e), flush=True)
     if os.environ.get('CARDTRADER_TOKEN') or (HERE.parent / 'build' / 'cardtrader.txt').exists():
         try: cardtrader(links, {l: [cm[l], tcg.get(l, {})] for l in cm})

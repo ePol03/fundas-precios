@@ -11,10 +11,12 @@ jobs:
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
-      # Se parte de lo publicado ayer: si hoy falla una fuente, se conservan sus últimos precios.
+      # Se parte de lo publicado ayer: si hoy falla una fuente, se conservan sus últimos precios. Ahí está también el historial:
+      # si existe pero no se puede descargar, la tarea para aquí y no lo pisa.
       - run: |
-          mkdir -p salida
-          for f in ja en zh ct-ja ct-en ct-es ct-zh; do curl -sf "https://raw.githubusercontent.com/$GITHUB_REPOSITORY/datos/$f.json" -o salida/$f.json || rm -f salida/$f.json; done
+          url="https://github.com/$GITHUB_REPOSITORY.git"
+          ramas=$(git ls-remote --heads "$url" datos)
+          if [ -n "$ramas" ]; then git clone -q --depth 1 -b datos "$url" salida && rm -rf salida/.git; else mkdir -p salida; fi
       - id: crear
         run: python precios.py
         continue-on-error: true
