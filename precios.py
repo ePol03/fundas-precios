@@ -4,6 +4,7 @@ tid: su producto en TCGplayer (en las japonesas es la propia clave). TCGplayer n
 ct-{ja,en,es,zh}.json: CardTrader, [precio, ficha]: el anuncio más barato en Near Mint, en el idioma de la carta y de un vendedor
 de la UE. Necesita la clave de su API en CARDTRADER_TOKEN; sin ella no se tocan esos archivos.
 h/{ja,en,zh}-{0..15}.json: historial de Cardmarket, un valor por día de «days»; vacío: igual que el anterior; 0: sin precio.
+g/{ja,en}-{0..15}.json: lo mismo, con los precios de TCGplayer. Empieza en 2024 con lo que hay en historial-tcg/ (lo crea historial_tcg.py).
 ant (en los archivos de cada idioma): lo que valían el día anterior del historial las cartas que han cambiado.
 Un número negativo significa que no hay ventas recientes y es el precio más bajo de quien la vende."""
 import concurrent.futures, datetime, json, math, os, pathlib, statistics, sys, time, urllib.error, urllib.request
@@ -63,13 +64,16 @@ def tcgplayer(category):
     base, out = f'https://tcgcsv.com/tcgplayer/{category}', {}
     for g in get(base + '/groups')['results']:
         time.sleep(.1)
-        best = {}
-        for r in get(f"{base}/{g['groupId']}/prices")['results']:
-            v, kind = r['marketPrice'] or -(r['lowPrice'] or 0), r['subTypeName']
-            rank = (v > 0, '1st' not in kind, 'Reverse' not in kind, kind == 'Normal')
-            if v and rank > best.get(r['productId'], ((),))[0]: best[r['productId']] = (rank, v)
-        for i, (_, v) in best.items(): out[i if category == 3 else str(i)] = round(v / RATE * 100) or 1
+        for i, v in market(get(f"{base}/{g['groupId']}/prices")['results'], RATE).items(): out[i if category == 3 else str(i)] = v
     return out
+
+def market(rows, rate):
+    best = {}
+    for r in rows:
+        v, kind = r['marketPrice'] or -(r['lowPrice'] or 0), r['subTypeName']
+        rank = (v > 0, '1st' not in kind, 'Reverse' not in kind, kind == 'Normal')
+        if v and rank > best.get(r['productId'], ((),))[0]: best[r['productId']] = (rank, v)
+    return {i: round(v / rate * 100) or 1 for i, (_, v) in best.items()}
 
 def write(name, least, **data):
     for k, n in least.items():
@@ -144,13 +148,14 @@ def unpack(s):
 def pack(values):
     return ','.join('' if i and v == values[i - 1] else str(v) for i, v in enumerate(values))
 
-def history(l, cm, least, today=None):
+def history(l, cm, least, today=None, where='h'):
     """Añade el día de hoy (o lo sustituye, si ya estaba) y devuelve los precios del día anterior de las cartas que cambian."""
     if len(cm) < least: raise SystemExit(f'{l}: solo {len(cm)} precios, no se guardan en el historial')
     today, before, date = today or datetime.datetime.now(datetime.timezone.utc).strftime('%Y-%m-%d'), {}, None
-    (OUT / 'h').mkdir(parents=True, exist_ok=True)
+    (OUT / where).mkdir(parents=True, exist_ok=True)
     for n in range(PARTS):
-        f = OUT / 'h' / f'{l}-{n}.json'
+        f = OUT / where / f'{l}-{n}.json'
+        if where == 'g' and not f.exists() and (HERE / 'historial-tcg' / f.name).exists(): f.write_bytes((HERE / 'historial-tcg' / f.name).read_bytes())
         old = json.loads(f.read_text('utf-8')) if f.exists() else {'days': [], 'p': {}}
         days = [d for d in old['days'] if d < today]
         if days: date = max(date or '', days[-1])
@@ -178,6 +183,7 @@ def main():
         tcg['en'] = {k: prices[i] for k, i in links['tcg'].items() if i in prices}
         write('en', {'cm': 15000, 'tcg': 12000}, cm=cm['en'], id=links['en'], ant=ant['en'], tcg=tcg['en'], tid=links['tcg'])
         write('ja', {'cm': 15000, 'tcg': 15000}, cm=cm['ja'], id=links['ja'], ant=ant['ja'], tcg=tcg['ja'])
+        for l in tcg: history(l, tcg[l], 12000, where='g')
     except (Exception, SystemExit) as e: failed = True; print('ERROR TCGplayer', repr(e), flush=True)
     if os.environ.get('CARDTRADER_TOKEN') or (HERE.parent / 'build' / 'cardtrader.txt').exists():
         try: cardtrader(links, {l: [cm[l], tcg.get(l, {})] for l in cm})
