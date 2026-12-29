@@ -112,7 +112,7 @@ def lowest(offers, language):
     return min(good)[1] if good else 0
 
 def cardtrader(links, known):
-    languages = {'en': 'en', 'es': 'es', 'ja': 'jp', 'zh': 'zh-CN'}
+    languages = {'en': 'en', 'es': 'es', 'ja': 'jp', 'zh': 'zh-CN', 'tw': 'zh-TW'}  # tw: las de Taiwán, cuya clave empieza así
     def one(expansion):
         found = trader(f'marketplace/products?expansion_id={expansion}')
         return {int(card): {l: lowest(offers, code) for l, code in languages.items()} for card, offers in found.items()}
@@ -121,7 +121,7 @@ def cardtrader(links, known):
     for l, least in ('en', 12000), ('es', 6000), ('ja', 12000), ('zh', 5000):
         p = {}
         for card, i in links['ct']['en' if l == 'es' else l].items():
-            v, ref = best.get(i, {}).get(l, 0), max((abs(x.get(card, 0)) for x in known['en' if l == 'es' else l]), default=0)
+            v, ref = best.get(i, {}).get('tw' if card.startswith('tw.') else l, 0), max((abs(x.get(card, 0)) for x in known['en' if l == 'es' else l]), default=0)
             # Anuncios de relleno (10.000 € por una carta corriente): no son un precio.
             if v > 5000 and (v > 5 * ref if ref else v > 100000): v = 0
             p[card] = [v, i]
