@@ -173,7 +173,11 @@ def main():
     global GUIDE, RATE
     links = json.loads((HERE / 'enlaces.json').read_text('utf-8'))
     GUIDE = {g['idProduct']: g for g in get('https://downloads.s3.cardmarket.com/productCatalog/priceGuide/price_guide_6.json')['priceGuides']}
-    cm = {l: cardmarket(links[l]) for l in ('en', 'ja', 'zh')}
+    # Las de Taiwán (tw.) se venden en la ficha de la japonesa: es su mismo precio, no uno de las chinas.
+    own = {k: i for k, i in links['zh'].items() if not k.startswith('tw.')}
+    cm = {'en': cardmarket(links['en']), 'ja': cardmarket(links['ja']), 'zh': cardmarket(own)}
+    shared = {i: cm['ja'][k] for k, i in links['ja'].items() if k in cm['ja']}
+    cm['zh'].update({k: shared[i] for k, i in links['zh'].items() if k not in own and i in shared})
     failed, tcg = False, {}
     ant = {l: history(l, cm[l], n) for l, n in (('en', 15000), ('ja', 15000), ('zh', 6000))}
     write('zh', {'cm': 6000}, cm=cm['zh'], id=links['zh'], ant=ant['zh'])
